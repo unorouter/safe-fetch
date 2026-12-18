@@ -20,8 +20,8 @@ export type BlockReason = "local" | "port" | "credentials" | "own-domain" | "not
 // The target refused or failed: the caller's outcome, not a bug of the caller's code.
 export class FetchRefusedError extends Error {
   constructor(
-    readonly code: RefusalCode,
     message: string,
+    readonly code?: RefusalCode,
     readonly reason?: BlockReason,
   ) {
     super(message);
@@ -77,7 +77,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
   const doFetch = options.fetch ?? ((url, init) => fetch(url, init));
 
   const refuse = (code: RefusalCode, reason?: BlockReason) =>
-    new FetchRefusedError(code, message(code), reason);
+    new FetchRefusedError(message(code), code, reason);
 
   const block = (url: string, reason: BlockReason): never => {
     options.onBlocked?.(url, reason);
