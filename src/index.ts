@@ -92,17 +92,17 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
       throw refuse("INVALID_URL");
     }
     const https = parsed.protocol === "https:";
-    if (!https && (parsed.protocol !== "http:" || options.httpsOnly)) {
-      return block(url, parsed.protocol === "http:" ? "not-allowed" : "local");
-    }
-    if (parsed.username || parsed.password) return block(url, "credentials");
-    const port = parsed.port ? Number(parsed.port) : https ? 443 : 80;
-    if (!ports.has(port)) return block(url, "port");
+    if (!https && parsed.protocol !== "http:") return block(url, "local");
     // DNS reads "example.com." as "example.com".
     const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
     const literal = host.replace(/^\[(.*)\]$/, "$1");
+    // Local targets first, so a probe is reported as one whatever else is wrong with the URL.
     if (host === "localhost" || host.endsWith(".localhost")) return block(url, "local");
     if (ipaddr.isValid(literal) && !isPublicIp(literal)) return block(url, "local");
+    if (!https && options.httpsOnly) return block(url, "not-allowed");
+    if (parsed.username || parsed.password) return block(url, "credentials");
+    const port = parsed.port ? Number(parsed.port) : https ? 443 : 80;
+    if (!ports.has(port)) return block(url, "port");
     if (blockedDomains.some((d) => host === d || host.endsWith("." + d))) {
       return block(url, "own-domain");
     }

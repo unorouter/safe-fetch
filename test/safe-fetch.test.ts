@@ -131,6 +131,11 @@ describe("url rules", () => {
       "own-domain",
     );
   });
+  test("a local target is reported as local before any other rule", async () => {
+    const { sf } = guard({ httpsOnly: true });
+    expect((await refusal(sf.safeFetchRaw("http://127.0.0.1:4000/"))).reason).toBe("local");
+    expect((await refusal(sf.safeFetchRaw("http://u:p@[::1]:6379/"))).reason).toBe("local");
+  });
   test("httpsOnly refuses plain http", async () => {
     const { sf } = guard({ httpsOnly: true });
     expect((await refusal(sf.safeFetchRaw("http://example.com/"))).reason).toBe("not-allowed");
