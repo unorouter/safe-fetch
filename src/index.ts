@@ -52,13 +52,19 @@ export type SafeFetchOptions = {
 type FetchInit = Omit<RequestInit, "headers"> & { headers?: Record<string, string> };
 
 const GLOBAL_UNICAST_V6 = ipaddr.parseCIDR("2000::/3");
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// a hop to another origin must not carry the caller's credentials, whatever their casing
+const CROSS_ORIGIN_DROP = ["authorization", "cookie", "proxy-authorization"];
+
+const lowerKeys = (h: Record<string, string> = {}) =>
+  Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), v]));
 
 // Public means unicast IPv4 after unmapping ::ffff:, or IPv6 inside 2000::/3. Anything else
 // (IPv4 compatible ::/96, NAT64 to a private v4, ULA, link local, documentation) is refused:
 // ipaddr.js calls ::7f00:1 plain unicast.
 export function isPublicIp(raw: string): boolean {
   const literal = raw.replace(/^\[(.*)\]$/, "$1");
-  if (!ipaddr.isValid(literal)) return false;
+  if (literal.includes("%") || !ipaddr.isValid(literal)) return false;
   const addr = ipaddr.process(literal);
   if (addr.range() !== "unicast") return false;
   return addr.kind() === "ipv4" || addr.match(GLOBAL_UNICAST_V6);
@@ -99,6 +105,8 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
     }
     const https = parsed.protocol === "https:";
     if (!https && parsed.protocol !== "http:") return block(url, "local");
+    // an empty label ("a.com..") passes a suffix check but resolves like "a.com"
+    if (parsed.hostname.includes("..")) throw refuse("INVALID_URL");
     // DNS reads "example.com." as "example.com".
     const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
     const literal = host.replace(/^\[(.*)\]$/, "$1");
@@ -123,21 +131,34 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
   ): Promise<Response> {
     const parsed = checkUrl(url, hosts?.map((h) => h.toLowerCase()) ?? allowHosts);
     const host = parsed.hostname.replace(/^\[(.*)\]$/, "$1").replace(/\.$/, "");
-    if (ipaddr.isValid(host)) return doFetch(parsed.toString(), init);
-    const addrs = await resolve(host).catch(() => []);
+    const headers = lowerKeys(init.headers);
+    delete headers.host;
+    if (ipaddr.isValid(host)) return doFetch(parsed.toString(), { ...init, headers });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const addrs = await Promise.race([
+      resolve(host),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("dns timeout")), timeoutMs);
+      }),
+    ])
+      .catch(() => [])
+      .finally(() => clearTimeout(timer));
     if (addrs.length === 0) throw refuse("UPSTREAM_FETCH_FAILED");
     if (addrs.some((a) => !isPublicIp(a.address))) return block(url, "local");
-    const address = addrs[0]!.address;
+    const ip = ipaddr.process(addrs[0]!.address);
+    const pinned = ip.kind() === "ipv6" ? `[${ip.toString()}]` : ip.toString();
     const target = new URL(parsed);
-    target.hostname = address.includes(":") ? `[${address}]` : address;
+    target.hostname = pinned;
+    // the hostname setter ignores input it cannot parse and would leave the name for fetch to resolve
+    if (target.hostname !== pinned) throw refuse("UPSTREAM_FETCH_FAILED");
     return doFetch(target.toString(), {
       ...init,
-      headers: { ...init.headers, host: parsed.host },
+      headers: { ...headers, host: parsed.host },
       ...(parsed.protocol === "https:" && { tls: { serverName: host } }),
     });
   }
 
-  const isRedirect = (res: Response) => res.status >= 300 && res.status < 400;
+  const isRedirect = (res: Response) => REDIRECT_STATUSES.has(res.status);
 
   // A redirect would take the request to a target that was never checked.
   function refuseRedirect(res: Response): Response {
@@ -202,9 +223,8 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
     const origin = new URL(url).origin;
     let current = url;
     for (let hop = 0; ; hop++) {
-      const headers = { ...init.headers };
-      // a hop to another origin must not carry the caller's credentials
-      if (new URL(current).origin !== origin) delete headers.authorization;
+      const headers = lowerKeys(init.headers);
+      if (new URL(current).origin !== origin) for (const k of CROSS_ORIGIN_DROP) delete headers[k];
       let res: Response;
       try {
         res = await pinnedFetch(
