@@ -32,7 +32,8 @@ export type SafeFetchOptions = {
   // Domains (and their subdomains) that are never fetched, e.g. our own zones, whose requests
   // would arrive as trusted internal traffic.
   blockedDomains?: readonly string[];
-  // When set, only these exact hosts are fetched (lowercase, no port).
+  // When set, only these hosts are fetched (lowercase, no port). "*.example.com" also matches every
+  // subdomain of example.com, but not example.com itself.
   allowHosts?: readonly string[];
   httpsOnly?: boolean;
   ports?: readonly number[];
@@ -61,6 +62,11 @@ export function isPublicIp(raw: string): boolean {
   const addr = ipaddr.process(literal);
   if (addr.range() !== "unicast") return false;
   return addr.kind() === "ipv4" || addr.match(GLOBAL_UNICAST_V6);
+}
+
+function hostMatches(host: string, pattern: string): boolean {
+  if (pattern.startsWith("*.")) return host.endsWith(pattern.slice(1)) && host.length > pattern.length - 1;
+  return host === pattern;
 }
 
 export function createSafeFetch(options: SafeFetchOptions = {}) {
@@ -106,7 +112,7 @@ export function createSafeFetch(options: SafeFetchOptions = {}) {
     if (blockedDomains.some((d) => host === d || host.endsWith("." + d))) {
       return block(url, "own-domain");
     }
-    if (hosts && !hosts.includes(host)) return block(url, "not-allowed");
+    if (hosts && !hosts.some((h) => hostMatches(host, h))) return block(url, "not-allowed");
     return parsed;
   }
 

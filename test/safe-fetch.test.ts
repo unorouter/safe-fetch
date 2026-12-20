@@ -148,6 +148,19 @@ describe("url rules", () => {
         .reason,
     ).toBe("not-allowed");
   });
+  test("wildcard hosts match subdomains only", async () => {
+    const { sf } = guard({ allowHosts: ["*.googleusercontent.com"] });
+    expect((await refusal(sf.safeFetchRaw("https://googleusercontent.com/x"))).reason).toBe("not-allowed");
+    expect((await refusal(sf.safeFetchRaw("https://evilgoogleusercontent.com/x"))).reason).toBe("not-allowed");
+    const seen: string[] = [];
+    const ok = createSafeFetch({
+      allowHosts: ["*.googleusercontent.com"],
+      lookup: async () => [{ address: "93.184.215.14" }],
+      fetch: async (url) => (seen.push(url), new Response("img")),
+    });
+    await ok.safeFetchRaw("https://lh3.googleusercontent.com/x");
+    expect(seen.length).toBe(1);
+  });
   test("refusal messages come from the caller", async () => {
     const { sf } = guard({ message: (code) => `msg:${code}` });
     expect((await refusal(sf.safeFetchRaw("file:///x"))).message).toBe("msg:BLOCKED_URL");
